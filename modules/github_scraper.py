@@ -8,13 +8,15 @@ Pure metadata. Pure timestamps.
 
 import requests
 import json
+import os
 from datetime import datetime, timezone
 
 # ── CONFIG ────────────────────────────────────────────────────────────────────
 # GitHub allows 60 requests/hour without a token.
-# If you have a GitHub token, paste it here for 5000 requests/hour:
+# Set GITHUB_TOKEN in your environment or .env for 5000 requests/hour.
 # Get one at: github.com/settings/tokens (no special permissions needed)
-GITHUB_TOKEN = ""  # Leave empty or paste your token here
+from env_config import get_key
+GITHUB_TOKEN = get_key("GITHUB_TOKEN", "")
 
 HEADERS = {
     "User-Agent": "CHRONO-LEAK-Research-Tool",
@@ -221,7 +223,12 @@ def save_raw_data(data, username):
     Save the raw scraped data to a JSON file.
     This lets us re-run analysis without re-scraping.
     """
-    filepath = f"reports/{username}_github_raw.json"
+    # Resolve reports/ at the project root and create it if missing —
+    # it's gitignored, so a fresh clone won't have it yet.
+    base_dir    = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    reports_dir = os.path.join(base_dir, "reports")
+    os.makedirs(reports_dir, exist_ok=True)
+    filepath = os.path.join(reports_dir, f"{username}_github_raw.json")
 
     # Convert datetime objects to strings for JSON serialization
     clean_data = []
