@@ -26,6 +26,8 @@ import json
 import os
 import time
 from datetime import datetime
+from urllib.parse import quote
+from report_utils import html_escape
 
 # ── CONFIG ────────────────────────────────────────────────────────────────────
 # Get your free key at: https://haveibeenpwned.com/API/Key
@@ -58,7 +60,7 @@ def check_email_breaches(email):
     print(f"\n[*] Checking email: {email}")
     print("    (checking HaveIBeenPwned database...)")
 
-    url = f"https://haveibeenpwned.com/api/v3/breachedaccount/{email}?truncateResponse=false"
+    # Privacy-preserving email lookup: hash locally and send only the first 6 SHA-1 chars.\n    # HIBP requires an API key for this k-anonymity email endpoint.\n    digest = hashlib.sha1(email.strip().lower().encode("utf-8")).hexdigest().upper()\n    prefix, suffix = digest[:6], digest[6:]\n    url = f"https://haveibeenpwned.com/api/v3/breachedaccount/range/{prefix}"
 
     try:
         response = requests.get(url, headers=HIBP_HEADERS, timeout=10)
@@ -75,10 +77,14 @@ def check_email_breaches(email):
 
         # 429 = rate limited, wait and retry
         if response.status_code == 429:
-            retry_after = int(response.headers.get("Retry-After", 5))
-            print(f"[!] Rate limited. Waiting {retry_after} seconds...")
+            retry_after = min(int(response.headers.get("Retry-After", 5)), 30)
+            print(f"[!] Rate limited. Waiting {retry_after} seconds (single retry)...")
             time.sleep(retry_after + 1)
-            return check_email_breaches(email)
+            response = requests.get(url, headers=HIBP_HEADERS, timeout=10)
+            if response.status_code == 200:
+                return response.json()
+            print(f"[!] HIBP retry failed (status {response.status_code}).")
+            return None
 
         if response.status_code == 200:
             breaches = response.json()
@@ -261,6 +267,8 @@ def save_breach_report(email, breaches, password_count, pastes):
     reports_dir = os.path.join(base_dir, "reports")
     os.makedirs(reports_dir, exist_ok=True)
 
+    safe_email = html_escape(email)
+
     # Generate breach rows
     breach_rows = ""
     if breaches:
@@ -272,10 +280,10 @@ def save_breach_report(email, breaches, password_count, pastes):
 
             breach_rows += f"""
             <tr>
-              <td style="padding:10px 14px; font-weight:bold">{b.get('Name','?')}</td>
-              <td style="padding:10px 14px; color:#888">{b.get('BreachDate','?')}</td>
+              <td style="padding:10px 14px; font-weight:bold">{html_escape(b.get('Name','?'))}</td>
+              <td style="padding:10px 14px; color:#888">{html_escape(b.get('BreachDate','?'))}</td>
               <td style="padding:10px 14px; color:#aaa; font-size:12px">
-                {', '.join(data_classes[:5])}
+                {html_escape(', '.join(data_classes[:5]))}
               </td>
               <td style="padding:10px 14px">
                 <span style="background:{severity_color}22; color:{severity_color};
@@ -302,7 +310,7 @@ def save_breach_report(email, breaches, password_count, pastes):
     html = f"""<!DOCTYPE html>
 <html>
 <head>
-  <title>CHRONO-LEAK Breach Report: {email}</title>
+  <title>CHRONO-LEAK Breach Report: {safe_email}</title>
   <style>
     body  {{ font-family:'Segoe UI',sans-serif; background:#1a1a2e; color:#eee; margin:0; padding:20px; }}
     h1    {{ color:#00e5ff; letter-spacing:2px; }}
@@ -324,7 +332,7 @@ def save_breach_report(email, breaches, password_count, pastes):
 
   <div class="card">
     <h2>TARGET</h2>
-    <div style="font-size:20px">{email}</div>
+    <div style="font-size:20px" >{safe_email}</div>
   </div>
 
   <div class="card">

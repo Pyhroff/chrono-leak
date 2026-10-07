@@ -14,6 +14,7 @@ import os
 from datetime import datetime, timezone
 from collections import Counter
 import math
+from report_utils import html_escape, safe_filename
 
 # ── TIMEZONE DATABASE ─────────────────────────────────────────────────────────
 # Common timezones with their UTC offset in hours
@@ -49,7 +50,7 @@ def load_data(username):
     Returns a list of data points with parsed timestamps.
     """
     base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    filepath = os.path.join(base_dir, "reports", f"{username}_github_raw.json")
+    filepath = os.path.join(base_dir, "reports", f"{safe_filename(username)}_github_raw.json")
 
     if not os.path.exists(filepath):
         print(f"[!] No data found for '{username}'.")
@@ -153,73 +154,70 @@ def find_dead_zone(heatmap):
 
 # ── TIMEZONE PREDICTOR ────────────────────────────────────────────────────────
 
-def predict_timezone(heatmap, dead_center_utc):
-    """
-    Given the center of the dead zone in UTC, predict the timezone.
-
-    Logic:
-    - The dead zone center happens around 3am local time
-    - So: local_3am = dead_center_utc
-    - Therefore: UTC_offset = dead_center_utc - 3
-    - We find the closest real timezone to that offset
-
-    Also scores each timezone by how well their activity pattern
-    fits a "normal waking hours" distribution (7am-11pm local).
-    """
+def predict_timezone(heatmap, dead_center_utc, sample_count=None):
+    """Rank timezone candidates without overstating sparse-timestamp evidence."""
     if dead_center_utc is None:
         return []
 
-    # Estimated UTC offset
+    total_activity = sum(heatmap.values())
+    sample_count = sample_count if sample_count is not None else total_activity
+    if total_activity == 0:
+        return []
+
     estimated_offset = dead_center_utc - 3
-    # Normalize to -12 to +14 range
     if estimated_offset > 14:
         estimated_offset -= 24
     if estimated_offset < -12:
         estimated_offset += 24
 
+    # Evidence quality: sample volume and concentration matter.
+    coverage = min(1.0, total_activity / 96.0)
+    active_hours = sum(1 for count in heatmap.values() if count > 0)
+    diversity = min(1.0, active_hours / 12.0)
+
     results = []
-
     for tz_name, tz_offset in TIMEZONES.items():
-        # How far is this timezone from our estimate?
         distance = abs(tz_offset - estimated_offset)
+        distance_score = max(0.0, 100.0 - (distance * 20.0))
 
-        # Score the activity pattern fit for this timezone
-        # Shift the activity hours to local time for this timezone
-        local_activity_score = 0
-        total_activity = sum(heatmap.values())
-
-        if total_activity == 0:
-            continue
-
+        local_activity_score = 0.0
         for utc_hour, count in heatmap.items():
             local_hour = (utc_hour + tz_offset) % 24
-
-            # Activity between 7am and 11pm local = normal (scores high)
             if 7 <= local_hour <= 23:
                 local_activity_score += count
             else:
-                # Activity between midnight and 7am = suspicious (scores low)
                 local_activity_score -= count * 0.5
 
-        # Normalize the score to 0-100
-        fit_score = max(0, (local_activity_score / total_activity) * 100)
+        fit_score = max(0.0, (local_activity_score / total_activity) * 100.0)
 
-        # Final confidence = combination of distance match + activity fit
-        # Lower distance = better match
-        distance_score = max(0, 100 - (distance * 20))
-        confidence = (distance_score * 0.6) + (fit_score * 0.4)
+        raw_confidence = (distance_score * 0.55) + (fit_score * 0.45)
+        evidence_factor = 0.35 + (0.65 * ((coverage + diversity) / 2.0))
+        confidence = raw_confidence * evidence_factor
 
         results.append({
-            "timezone":       tz_name,
-            "offset":         tz_offset,
-            "confidence":     round(confidence, 1),
-            "distance":       distance,
-            "fit_score":      round(fit_score, 1)
+            "timezone": tz_name,
+            "offset": tz_offset,
+            "confidence": round(confidence, 1),
+            "raw_confidence": round(raw_confidence, 1),
+            "evidence_quality": round(evidence_factor * 100, 1),
+            "sample_count": sample_count,
+            "active_hours": active_hours,
+            "distance": distance,
+            "fit_score": round(fit_score, 1),
         })
 
-    # Sort by confidence (highest first)
     results.sort(key=lambda x: x["confidence"], reverse=True)
-    return results[:5]  # Return top 5 candidates
+
+    # Never present a weak result as a strong attribution.
+    if results and (sample_count < 12 or active_hours < 4):
+        for result in results:
+            result["confidence"] = min(result["confidence"], 39.9)
+            result["status"] = "insufficient_evidence"
+    else:
+        for result in results:
+            result["status"] = "candidate"
+
+    return results[:5]
 
 # ── BEHAVIORAL PROFILER ───────────────────────────────────────────────────────
 
@@ -313,6 +311,7 @@ def save_html_report(username, heatmap, weekly_map, tz_results, profile, data):
     Open it in any browser to see a visual dashboard.
     """
     top_tz = tz_results[0] if tz_results else {"timezone": "Unknown", "confidence": 0, "offset": 0}
+    safe_username = html_escape(username)
 
     # Build heatmap rows for HTML
     max_count = max(heatmap.values()) if heatmap.values() else 1
@@ -345,7 +344,7 @@ def save_html_report(username, heatmap, weekly_map, tz_results, profile, data):
         bg = "#e8f5e9" if i == 0 else "white"
         tz_rows += f"""
         <tr style="background:{bg}">
-          <td style="padding:8px 12px">{tz['timezone']}</td>
+          <td style="padding:8px 12px">{html_escape(tz['timezone'])}</td>
           <td style="padding:8px 12px; font-weight:bold; color:#2e7d32">
             {tz['confidence']}%
           </td>
@@ -354,7 +353,7 @@ def save_html_report(username, heatmap, weekly_map, tz_results, profile, data):
     html = f"""<!DOCTYPE html>
 <html>
 <head>
-  <title>CHRONO-LEAK Report: {username}</title>
+  <title>CHRONO-LEAK Report: {safe_username}</title>
   <style>
     body {{ font-family: 'Segoe UI', sans-serif; background: #1a1a2e; color: #eee; margin: 0; padding: 20px; }}
     .container {{ max-width: 900px; margin: 0 auto; }}
@@ -392,7 +391,7 @@ def save_html_report(username, heatmap, weekly_map, tz_results, profile, data):
     <h2>TIMEZONE VERDICT</h2>
     <div class="verdict">
       <div class="tz">{top_tz['timezone']}</div>
-      <div class="conf">Confidence: {top_tz['confidence']}%</div>
+      <div class="conf">Confidence: {top_tz['confidence']}% &mdash; {top_tz.get('status', 'candidate').replace('_', ' ')}</div>
     </div>
     <br>
     <h2>ALL CANDIDATES</h2>
@@ -401,7 +400,7 @@ def save_html_report(username, heatmap, weekly_map, tz_results, profile, data):
 
   <div class="card">
     <h2>BEHAVIORAL PROFILE</h2>
-    {"".join(f'<div class="profile-item"><span class="profile-label">{k.replace("_"," ").upper()}</span><span class="profile-value">{v}</span></div>' for k, v in profile.items() if k != "error")}
+    {"".join(f'<div class="profile-item"><span class="profile-label">{html_escape(k.replace("_"," ").upper())}</span><span class="profile-value">{html_escape(v)}</span></div>' for k, v in profile.items() if k != "error")}
   </div>
 
   <div class="card">
@@ -419,7 +418,7 @@ def save_html_report(username, heatmap, weekly_map, tz_results, profile, data):
     base_dir    = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     reports_dir = os.path.join(base_dir, "reports")
     os.makedirs(reports_dir, exist_ok=True)
-    filepath = os.path.join(reports_dir, f"{username}_report.html")
+    filepath = os.path.join(reports_dir, f"{safe_filename(username)}_report.html")
     with open(filepath, "w", encoding="utf-8") as f:
         f.write(html)
 
@@ -460,8 +459,8 @@ def analyze(username):
 
     # Step 4: Predict timezone
     print("[*] Predicting timezone...")
-    tz_results  = predict_timezone(heatmap, dead_center)
-    top_tz      = tz_results[0] if tz_results else {"timezone": "Unknown", "confidence": 0, "offset": 0}
+    tz_results  = predict_timezone(heatmap, dead_center, sample_count=len(data))
+    top_tz      = tz_results[0] if tz_results else {"timezone": "Unknown", "confidence": 0, "offset": 0, "status": "insufficient_evidence"}
 
     # Step 5: Build behavioral profile
     print("[*] Building behavioral profile...")

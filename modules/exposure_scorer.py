@@ -95,6 +95,7 @@ def score_temporal(tz_results, profile):
         }
 
     top_confidence = tz_results[0]["confidence"] if tz_results else 0
+    evidence_status = tz_results[0].get("status", "candidate") if tz_results else "insufficient_evidence"
     behavioral_type = profile.get("behavioral_type", "") if profile else ""
 
     # Score based on confidence
@@ -106,16 +107,17 @@ def score_temporal(tz_results, profile):
         score = 13 + int((top_confidence - 70) / 10) # 13-20
 
     findings = [
-        f"Timezone predicted with {top_confidence}% confidence",
+        f"Timezone candidate confidence: {top_confidence}%",
         f"Top candidate: {tz_results[0]['timezone']}",
+        f"Evidence status: {evidence_status.replace('_', ' ')}",
     ]
     if behavioral_type:
         findings.append(f"Behavioral pattern detected: {behavioral_type}")
 
     recommendations = []
-    if top_confidence > 60:
+    if evidence_status == "candidate" and top_confidence > 60:
         recommendations.append("Spread activity across different times of day to obscure patterns")
-    if top_confidence > 80:
+    if evidence_status == "candidate" and top_confidence > 80:
         recommendations.append("Your routine is highly predictable — vary your online schedule")
     recommendations.append("Using a VPN does NOT hide behavioral timing patterns")
 
@@ -312,6 +314,8 @@ def save_exposure_report(username, scores, total_score, risk_level, risk_color, 
     reports_dir = os.path.join(base_dir, "reports")
     os.makedirs(reports_dir, exist_ok=True)
 
+    safe_username = html_escape(username)
+
     # Build category cards
     category_cards = ""
     for s in scores:
@@ -319,18 +323,18 @@ def save_exposure_report(username, scores, total_score, risk_level, risk_color, 
         color = "#69f0ae" if pct < 40 else "#ffa726" if pct < 70 else "#ef5350"
 
         findings_html = "".join(
-            f'<li style="margin:4px 0; color:#ccc">{f}</li>'
+            f'<li style="margin:4px 0; color:#ccc">{html_escape(f)}</li>'
             for f in s["findings"]
         )
         recs_html = "".join(
-            f'<li style="margin:4px 0; color:#aaa">{r}</li>'
+            f'<li style="margin:4px 0; color:#aaa">{html_escape(r)}</li>'
             for r in s["recommendations"]
         )
 
         category_cards += f"""
         <div class="card">
           <div style="display:flex; justify-content:space-between; align-items:center">
-            <h2 style="margin:0">{s['category'].upper()}</h2>
+            <h2 style="margin:0">{html_escape(s['category'].upper())}</h2>
             <div style="font-size:28px; font-weight:bold; color:{color}">
               {s['score']}/{s['max']}
             </div>
@@ -354,7 +358,7 @@ def save_exposure_report(username, scores, total_score, risk_level, risk_color, 
     html = f"""<!DOCTYPE html>
 <html>
 <head>
-  <title>CHRONO-LEAK Exposure Score: {username}</title>
+  <title>CHRONO-LEAK Exposure Score: {safe_username}</title>
   <style>
     body  {{ font-family:'Segoe UI',sans-serif; background:#1a1a2e; color:#eee; margin:0; padding:20px; }}
     h1    {{ color:#00e5ff; letter-spacing:2px; margin-bottom:4px; }}
@@ -399,7 +403,7 @@ def save_exposure_report(username, scores, total_score, risk_level, risk_color, 
       {risk_desc}
     </div>
     <div style="color:#555; font-size:12px; margin-top:12px">
-      Target: @{username} &nbsp;|&nbsp; {datetime.now().strftime('%Y-%m-%d %H:%M')}
+      Target: @{safe_username} &nbsp;|&nbsp; {datetime.now().strftime('%Y-%m-%d %H:%M')}
     </div>
   </div>
 
