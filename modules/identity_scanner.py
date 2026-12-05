@@ -31,14 +31,30 @@ HOW v2 FIXES IT — three layers of defense:
      "these accounts belong to the same person".
 """
 
+import html as _html
 import requests
 import json
 import os
 import sys
 import random
 import string
+from urllib.parse import urlparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
+
+
+def _esc(val) -> str:
+    return _html.escape(str(val if val is not None else ""), quote=True)
+
+
+def _safe_href(url: str) -> str:
+    try:
+        parsed = urlparse(str(url or "").strip())
+        if parsed.scheme in ("http", "https"):
+            return _esc(url)
+    except Exception:
+        pass
+    return "#"
 
 # Windows terminals default to cp1252 and crash on emojis/accents in
 # scraped profile data. Force UTF-8 output so any character prints safely.
@@ -451,11 +467,14 @@ def save_results(username, results):
     # HTML
     found_rows = ""
     for r in sorted(results["found"], key=lambda x: x["platform"]):
+        safe_platform = _esc(r["platform"])
+        safe_url_text = _esc(r["url"])
+        safe_url_href = _safe_href(r["url"])
         found_rows += f"""
         <tr>
-          <td style="padding:10px 16px; font-weight:bold; color:#00e5ff">{r['platform']}</td>
-          <td style="padding:10px 16px"><a href="{r['url']}" target="_blank"
-              style="color:#aaa; text-decoration:none; font-size:13px">{r['url']}</a></td>
+          <td style="padding:10px 16px; font-weight:bold; color:#00e5ff">{safe_platform}</td>
+          <td style="padding:10px 16px"><a href="{safe_url_href}" target="_blank" rel="noopener noreferrer"
+              style="color:#aaa; text-decoration:none; font-size:13px">{safe_url_text}</a></td>
           <td style="padding:10px 16px"><span style="background:#1b5e20; color:#69f0ae;
               padding:3px 10px; border-radius:20px; font-size:12px">CONFIRMED</span></td>
         </tr>"""
@@ -466,19 +485,23 @@ def save_results(username, results):
         details = []
         for k in ("real_name", "location", "company", "email", "website", "twitter", "joined"):
             if p.get(k):
-                details.append(f"<b style='color:#888'>{k}:</b> {p[k]}")
+                details.append(f"<b style='color:#888'>{_esc(k)}:</b> {_esc(p[k])}")
         if details:
             intel_rows += f"""
             <div style="padding:12px 0; border-bottom:1px solid #1e2a42">
-              <div style="color:#00e5ff; font-weight:bold; margin-bottom:6px">{p['platform']}</div>
+              <div style="color:#00e5ff; font-weight:bold; margin-bottom:6px">{_esc(p['platform'])}</div>
               <div style="color:#ccc; font-size:13px; line-height:1.7">{' &nbsp;|&nbsp; '.join(details)}</div>
             </div>"""
 
     corr = results["correlation"]
     corr_color = "#69f0ae" if corr["confidence"] >= 70 else "#ffa726" if corr["confidence"] >= 40 else "#888"
+    safe_username = _esc(username)
+    safe_verdict = _esc(corr["verdict"])
+    safe_confidence = _esc(corr["confidence"])
+    safe_names = ", ".join(_esc(n) for n in corr["names"]) if corr["names"] else "none"
 
     html = f"""<!DOCTYPE html>
-<html><head><title>CHRONO-LEAK Identity v2: {username}</title>
+<html><head><title>CHRONO-LEAK Identity v2: {safe_username}</title>
 <style>
   body {{ font-family:'Segoe UI',sans-serif; background:#1a1a2e; color:#eee; margin:0; padding:20px; }}
   h1 {{ color:#00e5ff; letter-spacing:2px; }}
@@ -495,7 +518,7 @@ def save_results(username, results):
   <p style="color:#888; margin-top:-10px">Self-Validating Identity Report (v2)</p>
 
   <div class="card"><h2>TARGET</h2>
-    <div style="font-size:22px">@{username}</div></div>
+    <div style="font-size:22px">@{safe_username}</div></div>
 
   <div class="card"><h2>SUMMARY</h2>
     <div class="stat"><div class="stat-num" style="color:#69f0ae">{len(results['found'])}</div>
@@ -507,10 +530,10 @@ def save_results(username, results):
   </div>
 
   <div class="card"><h2>IDENTITY CORRELATION</h2>
-    <div style="font-size:18px; color:{corr_color}; font-weight:bold">{corr['verdict']}</div>
-    <div style="color:#888; margin-top:6px">Confidence: {corr['confidence']}%</div>
+    <div style="font-size:18px; color:{corr_color}; font-weight:bold">{safe_verdict}</div>
+    <div style="color:#888; margin-top:6px">Confidence: {safe_confidence}%</div>
     <div style="color:#ccc; margin-top:8px; font-size:13px">
-      Names found: {', '.join(corr['names']) if corr['names'] else 'none'}</div>
+      Names found: {safe_names}</div>
   </div>
 
   {"<div class='card'><h2>EXTRACTED INTELLIGENCE</h2>" + intel_rows + "</div>" if intel_rows else ""}
